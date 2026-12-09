@@ -1,0 +1,48 @@
+# Multi-testbed generalization config: Tennessee Eastman Process (TEP, 52 chemical variables, 1/180 Hz, 21 faults)
+project:
+  name: "zt-engine-ot-tep"
+  device: "cpu"
+  seed: 42
+
+data:
+  dataset_name: "tep"
+  raw_dir: "datasets/tep"
+  canonical_parquet: "data/processed/tep_canonical.parquet"
+  audit_json: "data/processed/tep_audit.json"
+  sampling_hz: 0.005555555555555556
+  max_gap_sec: 360.0
+
+model:
+  # Exact same StagePhy-Net V3 architecture & branch weights as HAI 23.05 (zero dataset-specific hacks!)
+  stage_hidden: 24
+  horizon_k: 6
+  seq_len: 32
+  epochs: 15
+  batch_size: 64
+  samples_per_epoch: 16000
+  lr: 0.002
+  ridge_lambda: 0.01
+  ar_ridge_lambda: 0.5
+  hybrid_max_terms: 5
+  stage_topk: 3
+  rcusum_topk: 2
+  rcusum_drift_q: 0.99
+  rcusum_decay: 0.90
+  ewma_alpha: 0.25
+  salience_beta: 0.5
+  max_benign_val_rate: 0.0
+  envelope_margin_ratio: 0.50
+  branch_weights:
+    phys_inv: 0.25
+    phys_hyb: 0.08
+    phys_res_gru: 0.40
+    dyn_gru_ks: 0.07
+    rcusum_hyb: 0.06
+    rcusum_res_gru: 0.14
+
+calibration:
+  target_val_fpr: 0.01
+
+outputs:
+  dir: "outputs/ot_tep"
+  checkpoints_dir: "checkpoints/ot_tep"

@@ -1,0 +1,33 @@
+# Raw datasets, processed caches, checkpoints, and run outputs
+/datasets/
+/data/
+/outputs/
+/checkpoints/
+/logs/
+/paper/
+
+# Large data & binary artifacts
+*.csv
+*.dat
+*.parquet
+*.pdf
+*.tar
+*.bz2
+*.zip
+*.pt
+*.pth
+*.pkl
+
+# Python environments & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ipynb_checkpoints/
+.env
+
+# OS files
+Thumbs.db
+.DS_Store

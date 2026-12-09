@@ -40,7 +40,7 @@ from zt_engine.ot.schema import OTTelemetrySpec, default_max_gap_sec
 
 def _prepare_cont(df: pd.DataFrame, spec: OTTelemetrySpec, max_gap_sec: float | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     raw = df[spec.feature_columns].to_numpy(dtype=np.float32)
-    gap = default_max_gap_sec(spec.sampling_hz) if max_gap_sec is None else float(max_gap_sec)
+    gap = spec.resolved_max_gap_sec if max_gap_sec is None else float(max_gap_sec)
     starts = compute_segment_starts(df, max_gap_sec=gap)
     x = spec.transform_continuous(raw)
     dx = compute_causal_diff(x, starts)
@@ -626,7 +626,7 @@ class SIMPLEBaseline:
         raw_va = val_df[cols].to_numpy(dtype=np.float32)
         raw_te = test_df[cols].to_numpy(dtype=np.float32)
 
-        gap = default_max_gap_sec(spec.sampling_hz)
+        gap = spec.resolved_max_gap_sec
         tr_starts = compute_segment_starts(train_df, max_gap_sec=gap)
         va_starts = compute_segment_starts(val_df, max_gap_sec=gap)
         te_starts = compute_segment_starts(test_df, max_gap_sec=gap)
@@ -880,7 +880,7 @@ class GeCoBaseline:
         """Fit GeCo equations strictly on `Train` and return `(res_tr, tr_starts)` for reuse."""
         cols = spec.feature_columns
         raw = train_df[cols].to_numpy(dtype=np.float32)
-        tr_starts = compute_segment_starts(train_df, max_gap_sec=default_max_gap_sec(spec.sampling_hz))
+        tr_starts = compute_segment_starts(train_df, max_gap_sec=spec.resolved_max_gap_sec)
         xc = spec.transform_continuous(raw)
         md = spec.transform_discrete(raw)
         u = np.hstack([xc, md]) if md.shape[1] > 0 else xc
@@ -901,7 +901,7 @@ class GeCoBaseline:
         """Run exact GeCo bounded CUSUM calibration + blind scoring using already-fitted Train equations."""
         cols = spec.feature_columns
         use_val = self.calibrate_cusum_on_val if calibrate_cusum_on_val is None else bool(calibrate_cusum_on_val)
-        gap = default_max_gap_sec(spec.sampling_hz)
+        gap = spec.resolved_max_gap_sec
 
         def prep_res(df: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
             raw = df[cols].to_numpy(dtype=np.float32)

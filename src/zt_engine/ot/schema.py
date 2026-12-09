@@ -15,7 +15,10 @@ OT_STAGE_DESCRIPTIONS: dict[str, str] = {
     "P2": "Turbine Process (GE Mark VIe DCS)",
     "P3": "Water Treatment Process (Siemens S7-300 PLC)",
     "P4": "HIL Simulation & Power Coupling (dSPACE / S7-1500)",
-    "BUS": "Industrial Bus Protocol Telemetry (Modbus/TCP / S7comm)",
+    "PV_DC": "Solar PV Array DC Strings & Input Stage",
+    "INV_AC": "Grid-Tied Photovoltaic Inverter AC Output & Thermal Stage",
+    "METER": "Independent AC Three-Phase Power Meter (Shelly 3EM via MQTT)",
+    "BUS": "Industrial Bus Protocol Telemetry (Modbus/TCP / S7comm / SCADA-LAN)",
     "OTHER": "Auxiliary / Unmapped OT Process",
 }
 
@@ -118,13 +121,56 @@ def infer_hai_stage(column: str) -> str:
     return "OTHER"
 
 
+_GSBP_STAGE_MAP: dict[str, str] = {
+    # Solar DC array & input stage
+    "PV1_VOLTAGE": "PV_DC",
+    "PV1_CURRENT": "PV_DC",
+    "PV1_POWER_CALC": "PV_DC",
+    "PV2_VOLTAGE": "PV_DC",
+    "PV2_CURRENT": "PV_DC",
+    "PV2_POWER_CALC": "PV_DC",
+    "INPUT_POWER": "PV_DC",
+    "RESID_DC": "PV_DC",
+    # Grid-tied Huawei SUN2000L-5KTL inverter AC output & thermal stage
+    "PHASE_A_VOLTAGE": "INV_AC",
+    "PHASE_B_VOLTAGE": "INV_AC",
+    "PHASE_A_CURRENT": "INV_AC",
+    "ACTIVE_POWER": "INV_AC",
+    "REACTIVE_POWER": "INV_AC",
+    "POWER_FACTOR": "INV_AC",
+    "GRID_FREQUENCY": "INV_AC",
+    "EFFICIENCY": "INV_AC",
+    "INTERNAL_TEMP": "INV_AC",
+    "DEVICE_STATUS": "INV_AC",
+    "RESID_AC_EFF": "INV_AC",
+    "AP_ROLL_STD_30S": "INV_AC",
+    "AP_ROLL_MEAN_10S": "INV_AC",
+    # Independent Shelly 3EM AC power meter cross-check stage
+    "SHELLY_TOTAL_POWER_W": "METER",
+    "SHELLY_STALENESS_S": "METER",
+    "RESID_METER": "METER",
+}
+
+
+def infer_gsbp_cp_stage(column: str) -> str:
+    """Map a GSBP-CP PV microgrid / Modbus+MQTT tag to `PV_DC`, `INV_AC`, `METER`, or `BUS`."""
+    upper = column.strip().upper()
+    if upper.startswith("BUS_"):
+        return "BUS"
+    if upper.startswith("SHELLY_"):
+        return "METER"
+    return _GSBP_STAGE_MAP.get(upper, "OTHER")
+
+
 def infer_ot_stage(column: str, dataset_name: str = "hai_23.05") -> str:
-    """Dataset-aware physical stage resolver supporting HAI, BATADAL, TEP, and Modbus BUS tags."""
+    """Dataset-aware physical stage resolver supporting HAI, BATADAL, TEP, GSBP-CP, and Modbus BUS tags."""
     ds = str(dataset_name).strip().lower()
     if "batadal" in ds:
         return infer_batadal_stage(column)
     if "tep" in ds:
         return infer_tep_stage(column)
+    if "gsbp" in ds:
+        return infer_gsbp_cp_stage(column)
     return infer_hai_stage(column)
 
 
@@ -195,6 +241,7 @@ class OTTelemetrySpec:
     sampling_hz: float
     channels: list[OTChannelMeta]
     stages: tuple[str, ...] = field(default_factory=tuple)
+    max_gap_sec: float | None = None
 
     def __post_init__(self) -> None:
         assert_no_ot_leakage([c.name for c in self.channels])
@@ -207,6 +254,12 @@ class OTTelemetrySpec:
                 if c.stage not in seen:
                     seen.append(c.stage)
             self.stages = tuple(seen)
+
+    @property
+    def resolved_max_gap_sec(self) -> float:
+        if self.max_gap_sec is not None:
+            return float(self.max_gap_sec)
+        return default_max_gap_sec(self.sampling_hz)
 
     @property
     def feature_columns(self) -> list[str]:
@@ -271,15 +324,18 @@ class OTTelemetrySpec:
         return {
             "dataset_name": self.dataset_name,
             "sampling_hz": float(self.sampling_hz),
+            "max_gap_sec": None if self.max_gap_sec is None else float(self.max_gap_sec),
             "stages": list(self.stages),
             "channels": [c.to_dict() for c in self.channels],
         }
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> OTTelemetrySpec:
+        mg = data.get("max_gap_sec")
         return cls(
             dataset_name=str(data["dataset_name"]),
             sampling_hz=float(data["sampling_hz"]),
+            max_gap_sec=None if mg is None else float(mg),
             stages=tuple(str(s) for s in data.get("stages", ())),
             channels=[OTChannelMeta.from_dict(c) for c in data["channels"]],
         )
@@ -291,6 +347,7 @@ def fit_ot_telemetry_spec(
     *,
     dataset_name: str = "hai_23.05",
     sampling_hz: float = 1.0,
+    max_gap_sec: float | None = None,
     stage_map: Mapping[str, str] | None = None,
     discrete_max_unique: int = 8,
     constant_std_eps: float = 1e-6,
@@ -349,4 +406,9 @@ def fit_ot_telemetry_spec(
                 unique_values=stored_uniq,
             )
         )
-    return OTTelemetrySpec(dataset_name=dataset_name, sampling_hz=sampling_hz, channels=channels)
+    return OTTelemetrySpec(
+        dataset_name=dataset_name,
+        sampling_hz=sampling_hz,
+        max_gap_sec=max_gap_sec,
+        channels=channels,
+    )

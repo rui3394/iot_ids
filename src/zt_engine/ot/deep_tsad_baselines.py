@@ -32,7 +32,7 @@ from zt_engine.ot.schema import OTTelemetrySpec, default_max_gap_sec
 
 def _prep_cont_auto_gap(df: pd.DataFrame, spec: OTTelemetrySpec) -> tuple[np.ndarray, np.ndarray]:
     raw = df[spec.feature_columns].to_numpy(dtype=np.float32)
-    starts = compute_segment_starts(df, max_gap_sec=default_max_gap_sec(spec.sampling_hz))
+    starts = compute_segment_starts(df, max_gap_sec=spec.resolved_max_gap_sec)
     x = spec.transform_continuous(raw)
     return x, starts
 

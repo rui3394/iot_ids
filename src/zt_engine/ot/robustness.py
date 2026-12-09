@@ -207,6 +207,7 @@ def run_poisoning_ablation_b(
 
     dataset_name = str(base_cfg.get("data", {}).get("dataset_name", "hai_23.05"))
     sampling_hz = float(base_cfg.get("data", {}).get("sampling_hz", 1.0))
+    max_gap_sec = base_cfg.get("data", {}).get("max_gap_sec")
     target_val_fpr = float(base_cfg.get("calibration", {}).get("target_val_fpr", 0.01))
 
     results: dict[str, Any] = {}
@@ -247,7 +248,13 @@ def run_poisoning_ablation_b(
             print(f"[Ablation B1] Fitting & scoring GeCo / GeCo-ValCal with {label} in Train ...", flush=True)
             t0 = time.perf_counter()
             cols = OTPhysicalPipeline.feature_columns(tr_p)
-            geco_spec = fit_ot_telemetry_spec(tr_p, cols, dataset_name=dataset_name, sampling_hz=sampling_hz)
+            geco_spec = fit_ot_telemetry_spec(
+                tr_p,
+                cols,
+                dataset_name=dataset_name,
+                sampling_hz=sampling_hz,
+                max_gap_sec=float(max_gap_sec) if max_gap_sec is not None else None,
+            )
             geco_obj = GeCoBaseline(target_val_fpr=target_val_fpr)
             res_tr, tr_starts = geco_obj.fit_equations_on_train(tr_p, geco_spec)
             g_hl, g_s = _score_fitted_geco(

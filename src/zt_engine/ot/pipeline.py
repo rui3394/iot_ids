@@ -79,6 +79,7 @@ class OTPhysicalPipeline:
             cols,
             dataset_name=self.dataset_name,
             sampling_hz=self.sampling_hz,
+            max_gap_sec=self.max_gap_sec,
         )
         self.model.fit(df_train, df_val, self.spec, max_gap_sec=self.max_gap_sec)
         self.fit_time_sec = float(time.perf_counter() - t0)

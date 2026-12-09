@@ -38,7 +38,9 @@ from zt_engine.ot.schema import (  # noqa: E402
     find_ot_leaking_columns,
     fit_ot_telemetry_spec,
     infer_batadal_stage,
+    infer_gsbp_cp_stage,
     infer_hai_stage,
+    infer_ot_stage,
     infer_tep_stage,
 )
 
@@ -399,3 +401,131 @@ def test_real_batadal_and_tep_parquet_contracts_if_built() -> None:
             tdf[tdf["split"] == "test"].reset_index(drop=True), max_gap_sec=default_max_gap_sec(1.0 / 180.0)
         )
         assert int(te_starts.sum()) == 21
+
+
+def test_gsbp_cp_stage_inference_and_bus_domain() -> None:
+    assert infer_gsbp_cp_stage("pv2_voltage") == "PV_DC"
+    assert infer_gsbp_cp_stage("resid_dc") == "PV_DC"
+    assert infer_gsbp_cp_stage("active_power") == "INV_AC"
+    assert infer_gsbp_cp_stage("resid_ac_eff") == "INV_AC"
+    assert infer_gsbp_cp_stage("shelly_total_power_w") == "METER"
+    assert infer_gsbp_cp_stage("resid_meter") == "METER"
+    assert infer_gsbp_cp_stage("bus_modbus_count") == "BUS"
+    assert infer_gsbp_cp_stage("bus_poll_cycle_time_ms") == "BUS"
+    assert infer_ot_stage("bus_arp_reply_roll60", "gsbp_cp") == "BUS"
+    assert infer_ot_stage("active_power", "gsbp_cp") == "INV_AC"
+
+    df_syn = pd.DataFrame(
+        {
+            "timestamp": pd.date_range("2026-06-16 00:00:00", periods=400, freq="1s"),
+            "segment_id": ["train_seg_01"] * 400,
+            "split": ["train"] * 400,
+            "pv2_voltage": np.linspace(100.0, 300.0, 400, dtype=np.float32),
+            "active_power": np.linspace(0.5, 1.8, 400, dtype=np.float32),
+            "shelly_total_power_w": np.linspace(500.0, 1800.0, 400, dtype=np.float32),
+            "bus_poll_cycle_time_ms": 130.0 + np.sin(np.arange(400) * 0.1).astype(np.float32),
+            "bus_modbus_count": np.zeros(400, dtype=np.float32),
+        }
+    )
+    fcols = ["pv2_voltage", "active_power", "shelly_total_power_w", "bus_poll_cycle_time_ms", "bus_modbus_count"]
+    spec = fit_ot_telemetry_spec(df_syn, fcols, dataset_name="gsbp_cp", sampling_hz=1.0 / 1.13, max_gap_sec=6.0)
+    assert spec.stages == ("PV_DC", "INV_AC", "METER", "BUS")
+    assert spec.resolved_max_gap_sec == pytest.approx(6.0)
+    bus_ch = [c for c in spec.channels if c.stage == "BUS"]
+    assert len(bus_ch) == 2
+    assert all(c.kind == "bus" for c in bus_ch)
+    assert len(spec.continuous_indices) == 5
+    reloaded = type(spec).from_dict(spec.to_dict())
+    assert reloaded.resolved_max_gap_sec == pytest.approx(6.0)
+    assert reloaded.stages == spec.stages
+
+
+def test_bus_domain_end_to_end_stagephy_and_baselines() -> None:
+    rng = np.random.default_rng(99)
+    n_tr, n_va, n_te = 400, 240, 360
+
+    def sim_pv(n: int, seg: str, sp: str, t0: str, inject: bool = False) -> pd.DataFrame:
+        t = np.arange(n, dtype=np.float64)
+        irr = 1.0 + 0.5 * np.sin(2.0 * np.pi * t / 120.0)
+        pv2_v = 280.0 + 20.0 * irr + rng.normal(0.0, 0.4, size=n)
+        act_p = 1.2 * irr + rng.normal(0.0, 0.01, size=n)
+        shelly_w = 1000.0 * act_p + 20.0 + rng.normal(0.0, 3.0, size=n)
+        bus_lat = 135.0 + 3.0 * np.cos(t * 0.2) + rng.normal(0.0, 1.0, size=n)
+        bus_mb = np.zeros(n, dtype=np.float64)
+        atk = np.zeros(n, dtype=bool)
+        st = np.full(n, "", dtype=object)
+        if inject:
+            # Episode 1: BUS attack (Modbus flood + latency jump)
+            bus_mb[100:170] = 50.0
+            bus_lat[100:170] += 400.0
+            atk[100:170] = True
+            st[100:170] = "BUS"
+            # Episode 2: METER MQTT injection
+            shelly_w[240:310] = 9999.0
+            atk[240:310] = True
+            st[240:310] = "METER"
+        return pd.DataFrame(
+            {
+                "timestamp": pd.date_range(t0, periods=n, freq="1s"),
+                "segment_id": seg,
+                "split": sp,
+                "pv2_voltage": pv2_v.astype(np.float32),
+                "active_power": act_p.astype(np.float32),
+                "shelly_total_power_w": shelly_w.astype(np.float32),
+                "bus_poll_cycle_time_ms": bus_lat.astype(np.float32),
+                "bus_modbus_count": bus_mb.astype(np.float32),
+                "eval_is_attack": atk,
+                "eval_attack_stage": st,
+            }
+        )
+
+    df = pd.concat(
+        [
+            sim_pv(n_tr, "train_seg_01", "train", "2026-06-15 10:00:00", False),
+            sim_pv(n_va, "val_seg_01", "val", "2026-06-16 10:00:00", False),
+            sim_pv(n_te, "test_seg_01", "test", "2026-06-17 10:00:00", True),
+        ],
+        ignore_index=True,
+    )
+    df["eval_attack_id"] = assign_contiguous_attack_ids(df["eval_is_attack"].to_numpy(dtype=bool), compute_segment_starts(df, max_gap_sec=6.0))
+    tr = df[df["split"] == "train"].reset_index(drop=True)
+    va = df[df["split"] == "val"].reset_index(drop=True)
+    te = df[df["split"] == "test"].reset_index(drop=True)
+
+    cfg = {
+        "project": {"device": "cpu", "seed": 42},
+        "data": {"dataset_name": "gsbp_cp", "sampling_hz": 1.0 / 1.13, "max_gap_sec": 6.0},
+        "model": {"stage_hidden": 10, "horizon_k": 5, "seq_len": 32, "epochs": 2, "batch_size": 32, "samples_per_epoch": 256},
+        "calibration": {"target_val_fpr": 0.01},
+    }
+    pipe = OTPhysicalPipeline(cfg).fit(tr, va)
+    ev = pipe.evaluate(va, te, run_ablations=False, verify_online=True)
+    assert ev["full_system"]["point_adjustment_used"] is False
+    assert ev["full_system"]["low_fpr"]["pr_auc"] > 0.85
+    assert ev["online_equivalence"]["max_ranking_abs_diff"] < 1e-5
+    assert ev["online_equivalence"]["decision_mismatches"] == 0
+
+    base = run_all_ot_baselines(tr, va, te, pipe.spec, target_val_fpr=0.01, quick=True, include_deep_tsad=True)
+    assert len(base) == 12
+    for bm in base.values():
+        assert bm["point_adjustment_used"] is False
+        assert np.isfinite(bm["low_fpr"]["pr_auc"])
+
+
+def test_real_gsbp_cp_parquet_contract_if_built() -> None:
+    gsbp_pq = ROOT / "data" / "processed" / "gsbp_cp_canonical.parquet"
+    if not gsbp_pq.exists():
+        pytest.skip("gsbp_cp_canonical.parquet not built yet")
+    gdf = pd.read_parquet(gsbp_pq)
+    assert set(gdf["split"].unique()) == {"train", "val", "test"}
+    assert int(gdf.loc[gdf["split"] == "train", "eval_is_attack"].sum()) == 0
+    assert int(gdf.loc[gdf["split"] == "val", "eval_is_attack"].sum()) == 0
+    assert int(gdf.loc[gdf["split"] == "test", "eval_is_attack"].sum()) == 3841
+    assert int(gdf.loc[gdf["split"] == "test", "eval_attack_id"].max()) == 8
+    fcols = OTPhysicalPipeline.feature_columns(gdf)
+    assert len(fcols) == 66
+    assert sum(1 for c in fcols if c.startswith("bus_")) == 42
+    assert find_ot_leaking_columns(fcols) == []
+    assert all(infer_ot_stage(c, "gsbp_cp") in ("PV_DC", "INV_AC", "METER", "BUS") for c in fcols)
+    te_starts = compute_segment_starts(gdf[gdf["split"] == "test"].reset_index(drop=True), max_gap_sec=6.0)
+    assert int(te_starts.sum()) == 18

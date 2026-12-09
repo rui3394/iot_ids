@@ -82,6 +82,7 @@ def main() -> int:
         cols,
         dataset_name=ds_name,
         sampling_hz=float(cfg["data"]["sampling_hz"]),
+        max_gap_sec=float(cfg["data"]["max_gap_sec"]) if cfg["data"].get("max_gap_sec") is not None else None,
     )
 
     print(
